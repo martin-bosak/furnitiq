@@ -1,11 +1,25 @@
 import * as THREE from "three";
 
 /**
- * Doors and lamps of the house model. Doors are GLB nodes with extras { cat: "door", openAngle },
- * their origin on the hinge axis; lamps are empty nodes { cat: "lamp", energy, item } where the
+ * Doors and lamps of the house model. Door leaves are GLB nodes with extras { cat: "door", door,
+ * door_group, kind, openAngle, slide }, their origin on the hinge axis; lamps are empty nodes { cat: "lamp", energy, item } where the
  * Blender model has a light.
  */
-export type Door = { id: string; obj: THREE.Object3D; label: string; openAngle: number; open: boolean; angle: number };
+/** A door leaf; `t` is its opening (0 closed .. 1 open). Swing leaves rotate about their hinge
+ * (the node origin) by `openAngle`; sliding leaves move by `slide`. Leaves with the same `group`
+ * (double doors) open and close together. */
+export type Door = {
+  id: string;
+  group: string;
+  obj: THREE.Object3D;
+  label: string;
+  kind: "swing" | "slide";
+  openAngle: number;
+  slide: THREE.Vector3;
+  base: THREE.Vector3;
+  open: boolean;
+  t: number;
+};
 export type Lamp = { obj: THREE.Object3D; energy: number; color: THREE.Color; floor: number; item?: THREE.Object3D; local?: THREE.Vector3 };
 
 export const DOORS = new Map<string, Door>();
@@ -16,26 +30,29 @@ export function doorOf(o: THREE.Object3D | null): Door | null {
   return null;
 }
 
-/** Open or close a door; both leaves of a double door ("…L" / "…R") move together. */
+/** Open or close a door; all leaves of the same door (double doors) move together. */
 export function toggleDoor(d: Door, open = !d.open) {
-  d.open = open;
-  const m = /^(.*)([LR])$/.exec(d.id);
-  const pair = m ? DOORS.get(m[1] + (m[2] === "L" ? "R" : "L")) : undefined;
-  if (pair) pair.open = open;
+  for (const x of DOORS.values()) if (x.group === d.group) x.open = open;
 }
 
-/** Swing doors towards their target angle; returns true while any door is moving. */
+/** Move leaves towards their target; returns true while any door is moving. */
 export function stepDoors(dt: number) {
   let moving = false;
-  const sp = 2.6 * dt;
   for (const d of DOORS.values()) {
-    const tgt = d.open ? d.openAngle : 0;
-    if (d.angle === tgt) continue;
+    const tgt = d.open ? 1 : 0;
+    if (d.t === tgt) continue;
     moving = true;
-    d.angle = Math.abs(tgt - d.angle) <= sp ? tgt : d.angle + Math.sign(tgt - d.angle) * sp;
-    d.obj.rotation.y = d.angle;
+    const sp = (d.kind === "slide" ? 1.6 : 2.6 / Math.max(0.5, Math.abs(d.openAngle))) * dt;
+    d.t = Math.abs(tgt - d.t) <= sp ? tgt : d.t + Math.sign(tgt - d.t) * sp;
+    if (d.kind === "slide") d.obj.position.copy(d.base).addScaledVector(d.slide, d.t);
+    else d.obj.rotation.y = d.openAngle * d.t;
   }
   return moving;
+}
+
+export function doorsMoving() {
+  for (const d of DOORS.values()) if (d.t !== (d.open ? 1 : 0)) return true;
+  return false;
 }
 
 /** World position of a lamp (lamps on furniture follow the moved piece). */

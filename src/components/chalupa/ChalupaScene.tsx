@@ -11,7 +11,7 @@ import { useEdit } from "./editStore";
 import { useChalupa } from "./store";
 import { WalkController } from "./Walk";
 import { COLLIDE, W, walkTowards } from "./walkPhysics";
-import { DOORS, LAMPS, doorOf, lampOn, lampPos, stepDoors, toggleDoor, type Lamp } from "./world";
+import { DOORS, LAMPS, doorOf, doorsMoving, lampOn, lampPos, stepDoors, toggleDoor, type Lamp } from "./world";
 
 const HDRI = "/assets/hdri/autumn_park_1k.hdr";
 // House footprint in three.js coordinates (x, z), used to frame whole-house and floor views.
@@ -67,7 +67,8 @@ function Atmosphere() {
       {night && <color attach="background" args={["#0a0d16"]} />}
       <hemisphereLight args={[night ? "#7f93c9" : "#e9f0ff", night ? "#1c1814" : "#4a4236", night ? 0.12 : 0.6]} />
       <directionalLight
-        position={[-12, 22, 18]}
+        // Sun on 21 June 15:30 at Brtníky, true north from the PD plans (Blender dir 0.448, 0.449, 0.774).
+        position={[7.4 + 0.448 * 28, 0.774 * 28, 4.8 - 0.449 * 28]}
         intensity={night ? 0.22 : 3.2}
         color={night ? "#9fb4e6" : "#fff1dc"}
         castShadow
@@ -183,7 +184,20 @@ function House() {
     gltf.scene.traverse((o) => {
       if (o.userData.cat === "lamp") lamps.push(o);
       if (o.userData.cat === "door" && !DOORS.has(o.userData.door)) {
-        DOORS.set(o.userData.door, { id: o.userData.door, obj: o, label: o.userData.label ?? "Dveře", openAngle: o.userData.openAngle ?? Math.PI / 2, open: false, angle: 0 });
+        const sl = (o.userData.slide as number[] | undefined) ?? [0, 0, 0];
+        DOORS.set(o.userData.door, {
+          id: o.userData.door,
+          group: o.userData.door_group ?? o.userData.door,
+          obj: o,
+          label: o.userData.label ?? "Dveře",
+          kind: o.userData.kind === "slide" ? "slide" : "swing",
+          openAngle: o.userData.openAngle ?? Math.PI / 2,
+          // Blender (x, y, z) -> three.js (x, z, -y)
+          slide: new THREE.Vector3(sl[0], sl[2], -sl[1]),
+          base: o.position.clone(),
+          open: false,
+          t: 0,
+        });
       }
       const mesh = o as THREE.Mesh;
       if (!mesh.isMesh) return;
@@ -578,7 +592,7 @@ function NightLights() {
     if (!night) return;
     st.t += dt;
     if (st.t < 0.25) {
-      if (DOORS.size && [...DOORS.values()].some((d) => d.angle !== (d.open ? d.openAngle : 0))) for (let i = 0; i < SHADOWED; i++) pool[i].shadow.needsUpdate = true;
+      if (doorsMoving()) for (let i = 0; i < SHADOWED; i++) pool[i].shadow.needsUpdate = true;
       return;
     }
     st.t = 0;
