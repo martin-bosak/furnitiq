@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, Armchair, Box, Eye, Footprints, House, Layers, Moon, PencilRuler, RotateCcw, Tag, Trees } from "lucide-react";
+import { ArrowLeft, Armchair, Box, Camera, Eye, Footprints, House, Layers, Moon, PencilRuler, RotateCcw, Tag, Trees } from "lucide-react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useEffect, useState } from "react";
@@ -24,8 +24,13 @@ export function ChalupaPage() {
   const mode = useChalupa((s) => s.mode);
   const night = useChalupa((s) => s.night);
   const walkRoom = useChalupa((s) => s.walkRoom);
-  const { setView, setRoom, setCut, toggle, resetCamera, setMode, setNight } = useChalupa.getState();
+  const photo = useChalupa((s) => s.photo);
+  const samples = useChalupa((s) => s.photoSamples);
+  const { setView, setRoom, setCut, toggle, resetCamera, setMode, setNight, setPhoto } = useChalupa.getState();
   const walk = mode === "walk";
+  // The path tracer ignores section cuts, so photos are taken from outside or while walking.
+  const photoOk = walk || view === 0;
+  const photoOn = photo && photoOk;
   const [panel, setPanel] = useState(true);
   const rooms = walk ? ROOMS : ROOMS.filter((r) => view === 0 || r.floor === view);
   const active = room ? ROOMS.find((r) => r.id === room) : undefined;
@@ -95,7 +100,20 @@ export function ChalupaPage() {
           <Moon size={14} />
           <span className="max-xl:hidden">Večer</span>
         </button>
-        {!walk && (
+        <button
+          onClick={() => {
+            if (!photoOn) useEdit.getState().setEdit(false);
+            setPhoto(!photoOn);
+          }}
+          disabled={!photoOk}
+          className={`btn shrink-0 ${photoOn ? "!border-[#ffe08a]/60 !bg-[#ffe08a]/15 !text-white" : ""}`}
+          aria-pressed={photoOn}
+          title={photoOk ? "Fotorealistický snímek (sledování paprsků)" : "Foto je dostupné v exteriéru a při procházce"}
+        >
+          <Camera size={14} />
+          <span className="max-xl:hidden">Foto</span>
+        </button>
+        {!walk && !photoOn && (
         <button
           onClick={() => {
             useEdit.getState().setEdit(!edit);
@@ -174,6 +192,12 @@ export function ChalupaPage() {
         )}
 
         {edit && <EditBar />}
+
+        {photoOn && (
+          <div className="glass pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 rounded-full px-4 py-1.5 text-center text-[11.5px] text-white/75">
+            {samples < 2 ? "Připravuji scénu pro foto…" : `Foto · ${samples} vzorků${samples < 2000 ? " · obraz se zostřuje" : " · hotovo"}`}
+          </div>
+        )}
 
         {walk && (
           <div className="pointer-events-none absolute top-3 right-3 flex flex-col items-end gap-2">

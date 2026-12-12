@@ -2,7 +2,7 @@
 
 import { Environment, Html, OrbitControls, TransformControls, useGLTF, useProgress } from "@react-three/drei";
 import { Canvas, useFrame, useThree, type ThreeEvent } from "@react-three/fiber";
-import { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
 import { DRACO_URL, MODEL_URL, ROOMS, floorById, roomAt, roomById, roomCenter, toThree, type Room } from "./data";
@@ -12,10 +12,14 @@ import { useChalupa } from "./store";
 import { WalkController } from "./Walk";
 import { COLLIDE, W, walkTowards } from "./walkPhysics";
 import { DOORS, LAMPS, doorOf, doorsMoving, lampOn, lampPos, stepDoors, toggleDoor, type Lamp } from "./world";
+import { PathTracer } from "../three/PathTracer";
+import { ChalupaFX } from "./ChalupaFX";
+import { boxProjectUVs, dressMaterial, grassMaterial, isTextured, swapGlassForPathTracing } from "./surfaces";
 
-const HDRI = "/assets/hdri/autumn_park_1k.hdr";
+const HDRI = "/assets/hdri/autumn_park_2k.hdr";
 // House footprint in three.js coordinates (x, z), used to frame whole-house and floor views.
 const HOUSE_CENTER = new THREE.Vector3(7.4, 2.5, 4.8);
+const EXPOSURE = 1.05;
 
 export function ChalupaScene() {
   return (
@@ -25,7 +29,7 @@ export function ChalupaScene() {
       gl={{ antialias: true, toneMapping: THREE.AgXToneMapping, localClippingEnabled: true }}
       camera={{ fov: 45, near: 0.1, far: 400, position: [-14, 16, 26] }}
       onCreated={({ gl }) => {
-        gl.toneMappingExposure = 1.05;
+        gl.toneMappingExposure = EXPOSURE;
       }}
       onPointerMissed={() => {
         if (Date.now() - gizmo.lastUp > 300) useEdit.getState().select(null);
@@ -39,6 +43,7 @@ export function ChalupaScene() {
         <EditGizmo />
         <NightLights />
         <WalkController />
+        <Renderer />
       </Suspense>
       <CameraRig />
       <SectionPlane />
@@ -61,19 +66,22 @@ export function LoadingOverlay() {
 function Atmosphere() {
   const night = useChalupa((s) => s.night);
   const walk = useChalupa((s) => s.mode === "walk");
+  // Real sky when looking at the house from outside or walking; plain backdrop in section views.
+  const sky = useChalupa((s) => s.view === 0) || walk;
   return (
     <>
-      <Environment files={HDRI} background={walk && !night} environmentIntensity={night ? 0.06 : 0.9} backgroundIntensity={0.9} />
+      <Environment files={HDRI} background={sky && !night} environmentIntensity={night ? 0.06 : 0.9} backgroundIntensity={0.9} />
       {night && <color attach="background" args={["#0a0d16"]} />}
-      <hemisphereLight args={[night ? "#7f93c9" : "#e9f0ff", night ? "#1c1814" : "#4a4236", night ? 0.12 : 0.6]} />
+      <hemisphereLight args={[night ? "#7f93c9" : "#e9f0ff", night ? "#1c1814" : "#4a4236", night ? 0.12 : 0.25]} />
       <directionalLight
         // Sun on 21 June 15:30 at Brtníky, true north from the PD plans (Blender dir 0.448, 0.449, 0.774).
         position={[7.4 + 0.448 * 28, 0.774 * 28, 4.8 - 0.449 * 28]}
         intensity={night ? 0.22 : 3.2}
         color={night ? "#9fb4e6" : "#fff1dc"}
         castShadow
-        shadow-mapSize={[2048, 2048]}
-        shadow-bias={-0.0004}
+        shadow-mapSize={[4096, 4096]}
+        shadow-radius={3}
+        shadow-bias={-0.0003}
         shadow-normalBias={0.03}
         shadow-camera-left={-18}
         shadow-camera-right={18}
@@ -88,6 +96,8 @@ function Atmosphere() {
   );
 }
 
+const GROUND_R = 60;
+
 function Ground() {
   const ref = useRef<THREE.Mesh>(null);
   useEffect(() => {
@@ -96,10 +106,10 @@ function Ground() {
     COLLIDE.push(m);
     return () => void COLLIDE.splice(COLLIDE.indexOf(m), 1);
   }, []);
+  const mat = useMemo(() => grassMaterial(GROUND_R), []);
   return (
-    <mesh ref={ref} rotation-x={-Math.PI / 2} position={[7.4, -0.38, 4.8]} receiveShadow>
-      <circleGeometry args={[34, 64]} />
-      <meshStandardMaterial color="#5d6b4a" roughness={1} />
+    <mesh ref={ref} rotation-x={-Math.PI / 2} position={[7.4, -0.38, 4.8]} receiveShadow material={mat}>
+      <circleGeometry args={[GROUND_R, 96]} />
     </mesh>
   );
 }
@@ -211,6 +221,8 @@ function House() {
       mesh.castShadow = cat !== "glass";
       mesh.receiveShadow = true;
       const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      // Photo textures need UVs, which the Blender export lacks: project them in world metres.
+      if (mats.some((m) => isTextured(m.name))) boxProjectUVs(mesh);
       for (const m of mats) {
         if (seen.has(m)) continue;
         seen.add(m);
@@ -219,7 +231,10 @@ function House() {
         if (cat === "glass" || sm.transparent || sm.opacity < 1) {
           if (!GLASS.includes(sm)) GLASS.push(sm);
           sm.transparent = true;
-          sm.opacity = Math.min(sm.opacity, 0.25);
+          sm.opacity = Math.min(sm.opacity, 0.2);
+          sm.roughness = 0.02;
+          sm.metalness = 0;
+          sm.envMapIntensity = 1.6;
           sm.depthWrite = false;
           sm.side = THREE.DoubleSide;
           continue;
@@ -232,6 +247,7 @@ function House() {
           sm.metalness = 0;
           sm.roughness = Math.max(sm.roughness, 0.55);
         }
+        dressMaterial(sm);
         patchMaterial(sm, { xray: cat === "house" || cat === "roof", poche: cat !== "furn" && cat !== "fixed" && cat !== "door" });
       }
     });
@@ -288,6 +304,7 @@ function House() {
     return e.intersections.find((h) => h.point.y <= cutY && shown(h.object) && !isGlass(h.object));
   };
   const onClick = (e: ThreeEvent<MouseEvent>) => {
+    if (useChalupa.getState().photo) return;
     if (e.delta > 5 || Date.now() - gizmo.lastUp < 300) return;
     const hit = firstHit(e);
     if (edit) {
@@ -533,6 +550,37 @@ function CameraRig() {
   );
 }
 
+
+// ---------------------------------------------------------------- final image
+/**
+ * Real-time post effects, or in photo mode the progressive path tracer (true bounce light, soft
+ * sun and sky shadows, light through the windows). The path tracer ignores section cuts and the
+ * x-ray shader, so it is offered only from outside and when walking.
+ */
+function Renderer() {
+  const photo = useChalupa((s) => s.photo && (s.view === 0 || s.mode === "walk"));
+  const night = useChalupa((s) => s.night);
+  const layers = useChalupa((s) => s.layers);
+  const mode = useChalupa((s) => s.mode);
+  const layout = useEdit((s) => s.layout);
+  const setSamples = useChalupa((s) => s.setPhotoSamples);
+  const scene = useThree((s) => s.scene);
+  // Swapped before the path tracer reads the scene (layout effects run before its effects).
+  useLayoutEffect(() => {
+    if (!photo) return;
+    swapGlassForPathTracing(scene, GLASS, true);
+    return () => swapGlassForPathTracing(scene, GLASS, false);
+  }, [photo, scene]);
+  // Like a camera: daylight inside the cottage is a fraction of outside, so open up indoors.
+  const gl = useThree((s) => s.gl);
+  useFrame((_, dt) => {
+    const inside = mode === "walk" && !!roomAt(W.pos.x, W.pos.z, W.floor);
+    const want = !photo ? EXPOSURE : night ? 2.2 : inside ? 20 : 1.15;
+    gl.toneMappingExposure += (want - gl.toneMappingExposure) * (1 - Math.exp(-dt * 3));
+  });
+  if (!photo) return <ChalupaFX />;
+  return <PathTracer onSamples={setSamples} rebuildKey={JSON.stringify([layers, night, mode, layout])} maxSamples={2000} referenceExposure={1.15} />;
+}
 
 // ---------------------------------------------------------------- evening: lamps, glowing shades and windows
 const GLOW: THREE.MeshStandardMaterial[] = [];

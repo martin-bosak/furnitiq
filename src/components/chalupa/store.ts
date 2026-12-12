@@ -21,6 +21,11 @@ type ChalupaState = {
   night: boolean;
   /** Room the walker is in (walk mode). */
   walkRoom: string | null;
+  /** Path-traced photo (exterior view and walk mode only: the path tracer ignores section cuts). */
+  photo: boolean;
+  photoSamples: number;
+  setPhoto: (on: boolean) => void;
+  setPhotoSamples: (n: number) => void;
   setMode: (m: Mode) => void;
   setNight: (on: boolean) => void;
   setWalkRoom: (id: string | null) => void;
@@ -40,12 +45,19 @@ export const useChalupa = create<ChalupaState>((set) => ({
   mode: "orbit",
   night: false,
   walkRoom: null,
+  photo: false,
+  photoSamples: 0,
+  setPhoto: (photo) => set({ photo, photoSamples: 0 }),
+  setPhotoSamples: (photoSamples) => set({ photoSamples }),
   setMode: (mode) => set((s) => (mode === s.mode ? {} : { mode, flyNonce: s.flyNonce + 1 })),
   setNight: (night) => set({ night }),
   setWalkRoom: (walkRoom) => set({ walkRoom }),
-  setView: (view) => set((s) => ({ view, room: null, flyNonce: s.flyNonce + 1 })),
+  setView: (view) => set((s) => ({ view, room: null, flyNonce: s.flyNonce + 1, photo: view === 0 && s.photo })),
   setRoom: (room, floor) =>
-    set((s) => ({ room, view: room && floor ? (floor as View) : s.view, flyNonce: s.flyNonce + 1 })),
+    set((s) => {
+      const view = room && floor ? (floor as View) : s.view;
+      return { room, view, flyNonce: s.flyNonce + 1, photo: s.photo && (view === 0 || s.mode === "walk") };
+    }),
   setCut: (cut) => set({ cut }),
   toggle: (k) => set((s) => ({ layers: { ...s.layers, [k]: !s.layers[k] } })),
   resetCamera: () => set((s) => ({ room: null, flyNonce: s.flyNonce + 1 })),

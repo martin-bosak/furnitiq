@@ -15,12 +15,25 @@ export const MAX_SAMPLES = 600;
  * transport: bounce light, soft shadows, light through windows).
  * Takes over rendering while mounted (useFrame priority 1).
  */
-export function PathTracer() {
+export function PathTracer({
+  onSamples,
+  rebuildKey,
+  maxSamples = MAX_SAMPLES,
+  referenceExposure,
+}: {
+  onSamples?: (n: number) => void;
+  rebuildKey?: unknown;
+  maxSamples?: number;
+  /** When set, denoise thresholds scale with renderer exposure relative to this (bright exposures need finer thresholds). */
+  referenceExposure?: number;
+} = {}) {
   const { gl, scene, camera } = useThree();
-  const sceneData = useEditor((s) => s.scene);
+  const editorScene = useEditor((s) => s.scene);
+  const sceneData = rebuildKey ?? editorScene;
   const lastCam = useRef(new THREE.Matrix4());
   const lastReport = useRef(0);
   const ready = useRef(false);
+  const thresholdScale = useRef(1);
 
   const pt = useMemo(() => {
     const p = new WebGLPathTracer(gl);
@@ -41,7 +54,7 @@ export function PathTracer() {
       // amplitude, otherwise noise is preserved as "edges".
       const n = p.samples;
       mat.sigma = n < 64 ? 5 : n < 256 ? 4 : 2.5;
-      mat.threshold = n < 32 ? 1.6 : n < 128 ? 0.9 : n < 400 ? 0.45 : 0.2;
+      mat.threshold = (n < 32 ? 1.6 : n < 128 ? 0.9 : n < 400 ? 0.45 : 0.2) * (thresholdScale.current ?? 1);
       const autoClear = renderer.autoClear;
       renderer.autoClear = false;
       denoise.render(renderer);
@@ -49,6 +62,7 @@ export function PathTracer() {
     };
     return Object.assign(p, { _denoise: denoise });
   }, [gl]);
+  thresholdScale.current = referenceExposure ? referenceExposure / gl.toneMappingExposure : 1;
 
   useEffect(
     () => () => {
@@ -82,14 +96,15 @@ export function PathTracer() {
     }
     // Up to 4 samples per frame within a ~12 ms CPU budget (GPU work is async, so keep the cap low).
     const start = performance.now();
-    for (let i = 0; i < 4 && pt.samples < MAX_SAMPLES; i++) {
+    if (referenceExposure) thresholdScale.current = referenceExposure / gl.toneMappingExposure;
+    for (let i = 0; i < 4 && pt.samples < maxSamples; i++) {
       pt.renderSample();
       if (performance.now() - start > 12) break;
     }
     const now = performance.now();
     if (now - lastReport.current > 250) {
       lastReport.current = now;
-      useEditor.getState().setPhotoSamples(Math.floor(pt.samples));
+      (onSamples ?? useEditor.getState().setPhotoSamples)(Math.floor(pt.samples));
     }
   }, 1);
 
