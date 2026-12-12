@@ -1,4 +1,6 @@
 import "server-only";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { describeScene, type SceneOp } from "@/lib/scene/ops";
 import { systemPrompt, type ChatContext } from "./agent";
 
@@ -32,6 +34,36 @@ async function allio<T>(method: string, path: string, body?: unknown): Promise<T
   });
   if (!res.ok) throw new Error(`Allio ${res.status}: ${await res.text()}`);
   return res.json() as Promise<T>;
+}
+
+/**
+ * Talks to an Allio agent through Allio's User MCP (`/mcp`, tool `ask_agent`),
+ * which waits for the agent's reply. ALLIO_TOKEN may be a personal access token.
+ * `address` is role@project.group.
+ */
+export async function askAllioAgent(address: string, message: string, timeoutMs = 600_000): Promise<string> {
+  const url = process.env.ALLIO_URL;
+  const token = process.env.ALLIO_TOKEN;
+  if (!url || !token) throw new Error("ALLIO_URL and ALLIO_TOKEN must be set (see .env.example)");
+  const client = new Client({ name: "furnitiq", version: "0.1.0" });
+  const transport = new StreamableHTTPClientTransport(new URL(`${url.replace(/\/$/, "")}/mcp/`), {
+    requestInit: { headers: { Authorization: `Bearer ${token}` } },
+  });
+  await client.connect(transport);
+  try {
+    const res = await client.callTool({ name: "ask_agent", arguments: { address, message } }, undefined, {
+      timeout: timeoutMs,
+      maxTotalTimeout: timeoutMs,
+    });
+    const text = (res.content as { type: string; text?: string }[])
+      .filter((c) => c.type === "text")
+      .map((c) => c.text)
+      .join("\n");
+    if (res.isError) throw new Error(`Allio agent ${address}: ${text.slice(0, 400)}`);
+    return text;
+  } finally {
+    await client.close().catch(() => {});
+  }
 }
 
 type AllioTask = { id: string; title: string; status: string; description?: string | null };

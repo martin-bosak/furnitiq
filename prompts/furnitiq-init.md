@@ -22,7 +22,7 @@ Lets create a web app for home layout designer
 + chat window to modify existing model (also adding selected position into context)
 
 
-# Technology
+# Technology 
 - for now no login etc
 - use someting hosting database for storing data
 - for AI use OpenAI interface, and connect it to OpenRouter, or as a second option - can we leverage Allio agents? - to specify which agent would receive the task.

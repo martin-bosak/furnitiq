@@ -3,6 +3,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { nanoid } from "nanoid";
 import sharp from "sharp";
+import { askAllioAgent } from "@/lib/ai/allio";
 import { claudePrint, extractJson } from "@/lib/ai/claudeCli";
 import { DATA_DIR } from "@/lib/db/repo";
 import { CATALOG } from "@/lib/scene/catalog";
@@ -12,7 +13,7 @@ import type { LibraryAsset } from "./types";
 
 /**
  * "Furnish from photos": room photos -> one library asset per distinct piece.
- * Claude (local Claude Code, vision) finds each piece, matches it to plan items,
+ * Claude (local Claude Code, or the Allio agent ALLIO_SCAN_AGENT; vision) finds each piece, matches it to plan items,
  * groups identical ones (4 chairs -> 1 asset) and picks the clearest view; we
  * crop that view and queue it for the GPU generator.
  */
@@ -51,10 +52,19 @@ export async function scanRoomPhotos(photos: { data: Buffer; name: string }[], s
   }
 
   const furniture = scene.furniture.map((f) => ({ id: f.id, name: f.name ?? f.type, type: f.type, size_m: f.size }));
+  // Allio agents run on another server: they fetch the photos over HTTP instead of reading local files.
+  const allioAgent = process.env.ALLIO_SCAN_AGENT;
+  const publicUrl = process.env.FURNITIQ_PUBLIC_URL?.replace(/\/$/, "");
+  if (allioAgent && !publicUrl) throw new Error("FURNITIQ_PUBLIC_URL must be set so the Allio agent can download the photos");
+  const photoList = allioAgent
+    ? `Photos (download every one, e.g. with curl, and look at each image):
+${files.map((f) => `- ${publicUrl}/api/files/library/scans/${id}/small-${f.name}  (id "${f.name}")`).join("\n")}`
+    : `Photos (read every one with the Read tool):
+${files.map((f) => `- ${f.small}  (id "${f.name}")`).join("\n")}`;
+
   const prompt = `You are helping build 3D models of the real furniture in an apartment.
 
-Photos (read every one with the Read tool):
-${files.map((f) => `- ${f.small}  (id "${f.name}")`).join("\n")}
+${photoList}
 
 The apartment's floor plan already lists these furniture items (id, name, type, size [width, depth, height] m):
 ${JSON.stringify(furniture)}
@@ -73,12 +83,14 @@ Task: list each distinct physical furniture piece you can see. For each:
 Skip walls, doors, windows, curtains, lamps on the ceiling, small decor, clothes and toys. Prefer views where the piece is seen from the front or at a 3/4 angle.
 Respond with ONLY JSON: {"items": [...]}`;
 
-  const text = await claudePrint(prompt, {
-    systemPrompt: "You are a precise visual analyst. You answer only with the requested JSON.",
-    tools: ["Read"],
-    addDirs: [dir],
-    timeoutMs: 600_000,
-  });
+  const text = allioAgent
+    ? await askAllioAgent(allioAgent, prompt, 600_000)
+    : await claudePrint(prompt, {
+        systemPrompt: "You are a precise visual analyst. You answer only with the requested JSON.",
+        tools: ["Read"],
+        addDirs: [dir],
+        timeoutMs: 600_000,
+      });
   const parsed = extractJson(text) as { items?: ScanItem[] };
   const sceneIds = new Set(scene.furniture.map((f) => f.id));
 
