@@ -245,7 +245,7 @@ const rebuilt = new WeakMap<THREE.BufferGeometry, THREE.BufferGeometry>();
  * its normal faces most. Vertices shared by triangles that project differently are split, so
  * there is no smearing at corners. Done once per geometry, before collision BVHs are built.
  */
-export function boxProjectUVs(mesh: THREE.Mesh) {
+export function boxProjectUVs(mesh: THREE.Mesh, alignToLongAxis: boolean) {
   const old = mesh.geometry;
   const done = rebuilt.get(old);
   if (done) {
@@ -308,9 +308,12 @@ export function boxProjectUVs(mesh: THREE.Mesh) {
     for (let i = 0; i < src.length; i++) for (let k = 0; k < s; k++) out[i * s + k] = ba.getComponent(src[i], k);
     geo.setAttribute(name, new THREE.BufferAttribute(out, s, attr.normalized));
   }
-  // u follows the longer of the two in-plane extents of the piece, so wood grain runs along a
-  // post, a beam or a log, and floor planks along the room.
-  const ext = new THREE.Box3().setFromArray(wp).getSize(new THREE.Vector3());
+  // Structure: u follows the longer of the two in-plane extents of the piece, so wood grain runs
+  // along a post, a beam or a log, and floor planks along the room.
+  // Furniture and doors keep one fixed orientation instead: their parts often overlap flush (a door
+  // leaf on a carcass), and if two coplanar faces got grain at 90° to each other the depth fight
+  // between them would show as flickering hatching. With one world-space mapping they look the same.
+  const ext = alignToLongAxis ? new THREE.Box3().setFromArray(wp).getSize(new THREE.Vector3()) : new THREE.Vector3();
   const uv = new Float32Array(src.length * 2);
   for (let i = 0; i < src.length; i++) {
     const p = src[i] * 3;

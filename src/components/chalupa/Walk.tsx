@@ -3,7 +3,7 @@
 import { useFrame, useThree } from "@react-three/fiber";
 import { useEffect, useMemo } from "react";
 import * as THREE from "three";
-import { roomAt } from "./data";
+import { ORBIT_NEAR, roomAt } from "./data";
 import { useChalupa } from "./store";
 import { EYE, W, placeWalker, stepWalk } from "./walkPhysics";
 
@@ -29,8 +29,8 @@ export function WalkController() {
     if (mode !== "walk") {
       W.keys.clear();
       W.target = null;
-      if (camera.near !== 0.1) {
-        camera.near = 0.1;
+      if (camera.near !== ORBIT_NEAR) {
+        camera.near = ORBIT_NEAR;
         camera.fov = 45;
         camera.updateProjectionMatrix();
       }

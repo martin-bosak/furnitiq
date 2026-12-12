@@ -5,7 +5,7 @@ import { Canvas, useFrame, useThree, type ThreeEvent } from "@react-three/fiber"
 import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
-import { DRACO_URL, MODEL_URL, ROOMS, floorById, roomAt, roomById, roomCenter, toThree, type Room } from "./data";
+import { DRACO_URL, MODEL_URL, ORBIT_NEAR, ROOMS, floorById, roomAt, roomById, roomCenter, toThree, type Room } from "./data";
 import { ITEMS, applyLayout, gizmo, itemInfo, itemTransform, setItemTransform } from "./items";
 import { useEdit } from "./editStore";
 import { useChalupa } from "./store";
@@ -27,7 +27,7 @@ export function ChalupaScene() {
       shadows
       dpr={[1, 2]}
       gl={{ antialias: true, toneMapping: THREE.AgXToneMapping, localClippingEnabled: true }}
-      camera={{ fov: 45, near: 0.1, far: 400, position: [-14, 16, 26] }}
+      camera={{ fov: 45, near: ORBIT_NEAR, far: 400, position: [-14, 16, 26] }}
       onCreated={({ gl }) => {
         gl.toneMappingExposure = EXPOSURE;
       }}
@@ -159,6 +159,63 @@ function patchMaterial(m: THREE.Material, opts: { xray: boolean; poche: boolean 
 
 type Cat = "house" | "roof" | "site" | "glass" | "furn" | "fixed" | "door";
 
+/** Prepared copies of each GLB material, one per cutaway variant (x-ray, section fill). */
+const VARIANTS = new Map<THREE.Material, Map<string, THREE.Material>>();
+const PREPARED = new WeakSet<THREE.Material>();
+
+/** One-time PBR set-up of a GLB material: glass, hand-tuned colours, photo textures. */
+function prepareMaterial(sm: THREE.MeshStandardMaterial, cat: Cat): boolean {
+  if (cat === "glass" || sm.transparent || sm.opacity < 1) {
+    if (!GLASS.includes(sm)) GLASS.push(sm);
+    sm.transparent = true;
+    sm.opacity = Math.min(sm.opacity, 0.2);
+    sm.roughness = 0.02;
+    sm.metalness = 0;
+    sm.envMapIntensity = 1.6;
+    sm.depthWrite = false;
+    sm.side = THREE.DoubleSide;
+    return false;
+  }
+  sm.side = THREE.DoubleSide;
+  sm.envMapIntensity = 0.8;
+  const c = COLORS[sm.name];
+  if (c) {
+    sm.color.set(c);
+    sm.metalness = 0;
+    sm.roughness = Math.max(sm.roughness, 0.55);
+  }
+  dressMaterial(sm);
+  return true;
+}
+
+function variantOf(m: THREE.Material, cat: Cat, opts: { xray: boolean; poche: boolean }): THREE.Material {
+  // Already prepared (the model is cached across remounts): keep it.
+  if (!VARIANTS.has(m) && PREPARED.has(m)) return m;
+  let byKey = VARIANTS.get(m);
+  if (!byKey) {
+    byKey = new Map();
+    VARIANTS.set(m, byKey);
+    const sm = m as THREE.MeshStandardMaterial;
+    if (!prepareMaterial(sm, cat)) byKey.set("glass", sm);
+  }
+  if (byKey.has("glass")) {
+    PREPARED.add(m);
+    return m;
+  }
+  const key = `${opts.xray ? 1 : 0}${opts.poche ? 1 : 0}`;
+  let v = byKey.get(key);
+  if (!v) {
+    // The first variant keeps the original object (GLOW/GLASS bookkeeping, path tracer); others are clones.
+    v = byKey.size === 0 ? m : m.clone();
+    patchMaterial(v, opts);
+    const e = v as THREE.MeshStandardMaterial;
+    if (e.emissive && e.emissive.getHex() !== 0 && !GLOW.includes(e)) GLOW.push(e);
+    byKey.set(key, v);
+    PREPARED.add(v);
+  }
+  return v;
+}
+
 // Hand-tuned colours for the big surfaces (the Blender materials are procedural and export as flat averages).
 const COLORS: Record<string, string> = {
   wall_log: "#7a5233",
@@ -188,7 +245,6 @@ function House() {
   // Prepare materials once: double sided (so cut walls read as solid), cutaway shader, shadows.
   const groups = useMemo(() => {
     const g: Record<Cat, THREE.Object3D[]> = { house: [], roof: [], site: [], glass: [], furn: [], fixed: [], door: [] };
-    const seen = new Set<THREE.Material>();
     gltf.scene.updateMatrixWorld(true);
     const lamps: THREE.Object3D[] = [];
     gltf.scene.traverse((o) => {
@@ -222,34 +278,13 @@ function House() {
       mesh.receiveShadow = true;
       const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
       // Photo textures need UVs, which the Blender export lacks: project them in world metres.
-      if (mats.some((m) => isTextured(m.name))) boxProjectUVs(mesh);
-      for (const m of mats) {
-        if (seen.has(m)) continue;
-        seen.add(m);
-        const sm = m as THREE.MeshStandardMaterial;
-        if (sm.emissive && sm.emissive.getHex() !== 0 && !GLOW.includes(sm)) GLOW.push(sm);
-        if (cat === "glass" || sm.transparent || sm.opacity < 1) {
-          if (!GLASS.includes(sm)) GLASS.push(sm);
-          sm.transparent = true;
-          sm.opacity = Math.min(sm.opacity, 0.2);
-          sm.roughness = 0.02;
-          sm.metalness = 0;
-          sm.envMapIntensity = 1.6;
-          sm.depthWrite = false;
-          sm.side = THREE.DoubleSide;
-          continue;
-        }
-        sm.side = THREE.DoubleSide;
-        sm.envMapIntensity = 0.8;
-        const c = COLORS[sm.name];
-        if (c) {
-          sm.color.set(c);
-          sm.metalness = 0;
-          sm.roughness = Math.max(sm.roughness, 0.55);
-        }
-        dressMaterial(sm);
-        patchMaterial(sm, { xray: cat === "house" || cat === "roof", poche: cat !== "furn" && cat !== "fixed" && cat !== "door" });
-      }
+      if (mats.some((m) => isTextured(m.name))) boxProjectUVs(mesh, cat === "house" || cat === "roof" || cat === "site");
+      // The cutaway behaviour belongs to the piece, not the material: furniture made of a material
+      // the house also uses (oak stairs, trim) must not get the dark section fill on its back
+      // faces, or its inside turns grey and fights flush wood faces (flickering hatching).
+      const opts = { xray: cat === "house" || cat === "roof", poche: cat !== "furn" && cat !== "fixed" && cat !== "door" };
+      const pick = (m: THREE.Material) => variantOf(m, cat, opts);
+      mesh.material = Array.isArray(mesh.material) ? mesh.material.map(pick) : pick(mesh.material);
     });
     if (!LAMPS.length) {
       for (const o of lamps) {

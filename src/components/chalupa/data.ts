@@ -77,3 +77,7 @@ export function roomAt(x: number, z: number, floor: number): Room | undefined {
   }
   return best;
 }
+
+/** Camera near plane in orbit mode. Orbit never gets closer than 2 m to its target, and a farther
+ * near plane buys depth precision (less z-fighting between flush surfaces). Walk mode sets its own. */
+export const ORBIT_NEAR = 0.3;
